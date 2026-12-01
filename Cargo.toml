@@ -53,7 +53,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
 thiserror = "2.0.12"
 dotenv = "0.15"
-jsonwebtoken = "9.2"
+jsonwebtoken = "10.3"
 bcrypt = "0.17.0"
 async-trait = "0.1.88"
 rdkafka = { version = "0.37.0" }  # Kafka客户端
