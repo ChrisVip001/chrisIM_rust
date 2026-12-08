@@ -26,9 +26,10 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
-opentelemetry = { version = "0.20", features = ["rt-tokio"], optional = true }
-opentelemetry-otlp = { version = "0.13", features = ["http-proto", "tonic"], optional = true }
-tracing-opentelemetry = { version = "0.20", optional = true }
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"], optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "trace"], optional = true }
+tracing-opentelemetry = { version = "0.34", optional = true }
 
 anyhow = { workspace = true }
 thiserror = { workspace = true }
@@ -38,6 +39,11 @@ reqwest = { workspace = true, features = ["json"] }
 bcrypt = { workspace = true }
 rand = { workspace = true }
 argon2 = "0.5.3"
+# utils::generate_salt 用 argon2::password_hash::rand_core::OsRng，需要
+# rand_core 0.6 的 getrandom feature。以前靠 sqlx-mysql/rsa 的传递依赖
+# 顺带开启（feature unification），sqlx 0.9 后 rsa 不再进依赖图，
+# 故在此显式声明，避免再靠传递依赖的副作用。
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 config = { workspace = true, features = ["yaml", "toml", "json"] }
 
@@ -66,6 +72,6 @@ image = "0.25"
 
 [features]
 default = []
-# 分布式链路追踪（默认关闭：opentelemetry-otlp 0.13 会引入旧版 tonic 0.9 ->
-# axum 0.6 -> hyper 0.14 -> h2 0.3，命中 RUSTSEC-2026-0258）
-telemetry = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+# 分布式链路追踪（默认关闭；otel 栈已升至 0.33，opentelemetry_sdk
+# 0.20 的 Dependabot 告警随之消除，旧注释所述 tonic 0.9 链亦不存在）
+telemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]

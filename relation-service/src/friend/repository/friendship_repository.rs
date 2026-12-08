@@ -284,7 +284,9 @@ impl FriendshipRepository {
             
             let search_pattern = format!("%{}%", keyword);
             
-            sqlx::query_as::<_, FriendRow>(&search_query)
+            // sqlx 0.9 起动态 SQL 需显式 AssertSqlSafe：order_by 来自上方
+            // 白名单匹配的静态字面量，keyword 走 bind 参数，无注入面。
+            sqlx::query_as::<_, FriendRow>(sqlx::AssertSqlSafe(search_query))
                 .bind(user_id)
                 .bind(page_size)
                 .bind(offset)
@@ -302,7 +304,8 @@ impl FriendshipRepository {
                 base_query, order_by
             );
             
-            sqlx::query_as::<_, FriendRow>(&query)
+            // 同上：order_by 为白名单静态字面量，其余值走 bind 参数。
+            sqlx::query_as::<_, FriendRow>(sqlx::AssertSqlSafe(query))
                 .bind(user_id)
                 .bind(page_size)
                 .bind(offset)

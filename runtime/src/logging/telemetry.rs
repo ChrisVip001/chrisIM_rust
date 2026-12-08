@@ -5,9 +5,22 @@
 #[cfg(feature = "telemetry")]
 use opentelemetry::global;
 #[cfg(feature = "telemetry")]
-use opentelemetry::sdk::propagation::TraceContextPropagator;
+use opentelemetry::trace::TracerProvider as _;
 #[cfg(feature = "telemetry")]
 use opentelemetry_otlp::WithExportConfig;
+#[cfg(feature = "telemetry")]
+use opentelemetry_sdk::propagation::TraceContextPropagator;
+#[cfg(feature = "telemetry")]
+use opentelemetry_sdk::trace::SdkTracerProvider;
+#[cfg(feature = "telemetry")]
+use opentelemetry_sdk::Resource;
+#[cfg(feature = "telemetry")]
+use std::sync::OnceLock;
+
+/// 全局 TracerProvider 句柄：otel 0.33 起 global::shutdown_tracer_provider
+/// 已移除，关闭时需持有 provider 本人调用 shutdown() 刷盘。
+#[cfg(feature = "telemetry")]
+static TRACER_PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
 use anyhow::Result;
 use tracing::info;
 use tracing_appender::non_blocking;
@@ -27,22 +40,25 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
     // 设置全局传播器为TraceContext
     global::set_text_map_propagator(TraceContextPropagator::new());
     
-    // 构建Jaeger导出器，用于发送链路追踪数据
+    // 构建 OTLP gRPC 导出器，用于发送链路追踪数据
     let jaeger_endpoint = config.telemetry.endpoint.clone();
-    let otlp_exporter = opentelemetry_otlp::new_exporter()
-        .tonic()
-        .with_endpoint(jaeger_endpoint);
-    
-    // 配置OpenTelemetry
-    let tracer = opentelemetry_otlp::new_pipeline()
-        .tracing()
-        .with_exporter(otlp_exporter)
-        .with_trace_config(opentelemetry::sdk::trace::config().with_resource(
-            opentelemetry::sdk::Resource::new(vec![
-                opentelemetry::KeyValue::new("service.name", service_name.to_string()),
-            ]),
-        ))
-        .install_batch(opentelemetry::runtime::Tokio)?;
+    let otlp_exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()
+        .with_endpoint(jaeger_endpoint.clone())
+        .build()?;
+
+    // 配置 OpenTelemetry：batch 导出 + service.name 资源属性
+    let provider = SdkTracerProvider::builder()
+        .with_batch_exporter(otlp_exporter)
+        .with_resource(
+            Resource::builder()
+                .with_service_name(service_name.to_string())
+                .build(),
+        )
+        .build();
+    global::set_tracer_provider(provider.clone());
+    let tracer = provider.tracer(service_name.to_string());
+    let _ = TRACER_PROVIDER.set(provider);
     
     // 构建日志过滤器
     let mut filter_parts = vec![config.log.level.clone()];
@@ -81,7 +97,13 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
 
     
     // 创建OpenTelemetry层
-    let telemetry = tracing_opentelemetry::layer().with_tracer(tracer);
+    // 每个分支的 subscriber 类型不同，layer 需按分支现造（tracer 可 Clone）；
+    // 共用一个 layer 变量会让类型推断把各分支的 S 强行统一而编译失败。
+    macro_rules! telemetry_layer {
+        () => {
+            tracing_opentelemetry::layer().with_tracer(tracer.clone())
+        };
+    }
     
     // 根据配置的输出格式和位置选择日志输出方式并包含OpenTelemetry层
     match (log_format, log_output) {
@@ -97,7 +119,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
             tracing_subscriber::registry()
                 .with(env_filter)
                 .with(fmt_layer)
-                .with(telemetry)
+                .with(telemetry_layer!())
                 .init();
         }
         (LogFormat::Json, LogOutput::Console) => {
@@ -114,7 +136,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
             tracing_subscriber::registry()
                 .with(env_filter)
                 .with(json_layer)
-                .with(telemetry)
+                .with(telemetry_layer!())
                 .init();
         }
         (LogFormat::Plain, LogOutput::File) => {
@@ -146,7 +168,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                             .with(env_filter)
                             .with(console_layer)
                             .with(file_layer)
-                            .with(telemetry)
+                            .with(telemetry_layer!())
                             .init();
                         
                         info!("日志系统初始化成功（带分布式链路追踪），使用滚动日志文件");
@@ -168,7 +190,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                         tracing_subscriber::registry()
                             .with(env_filter)
                             .with(fmt_layer)
-                            .with(telemetry)
+                            .with(telemetry_layer!())
                             .init();
                     }
                 }
@@ -185,7 +207,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                 tracing_subscriber::registry()
                     .with(env_filter)
                     .with(fmt_layer)
-                    .with(telemetry)
+                    .with(telemetry_layer!())
                     .init();
                 
                 info!("日志系统初始化成功（带分布式链路追踪），使用控制台输出（未配置滚动日志）");
@@ -225,7 +247,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                                 .with(env_filter)
                                 .with(console_layer)
                                 .with(json_file_layer)
-                                .with(telemetry)
+                                .with(telemetry_layer!())
                                 .init();
                             
                             info!("日志系统初始化成功（带分布式链路追踪），使用JSON格式的滚动日志文件");
@@ -249,7 +271,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                             tracing_subscriber::registry()
                                 .with(env_filter)
                                 .with(json_layer)
-                                .with(telemetry)
+                                .with(telemetry_layer!())
                                 .init();
                         }
                     }
@@ -269,7 +291,7 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
                 tracing_subscriber::registry()
                     .with(env_filter)
                     .with(json_layer)
-                    .with(telemetry)
+                    .with(telemetry_layer!())
                     .init();
                 
                 info!("日志系统初始化成功（带分布式链路追踪），使用JSON格式控制台输出（未配置滚动日志）");
@@ -286,7 +308,9 @@ pub fn init_telemetry(config: &crate::config::AppConfig, service_name: &str) -> 
 /// 关闭OpenTelemetry，刷新剩余的跟踪数据
 #[cfg(feature = "telemetry")]
 pub fn shutdown_telemetry() {
-    opentelemetry::global::shutdown_tracer_provider();
+    if let Some(provider) = TRACER_PROVIDER.get() {
+        let _ = provider.shutdown();
+    }
 }
 
 #[cfg(not(feature = "telemetry"))]

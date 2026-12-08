@@ -285,7 +285,9 @@ impl MsgMetaRepo for PgMsgMetaRepo {
             body = body_cte,
         );
 
-        let query = sqlx::query_as::<_, (i64,)>(&sql)
+        // sqlx 0.9 起动态 SQL 需显式 AssertSqlSafe：此处仅拼接静态 CTE 片段
+        // （body_cte 为两个字面量之一），所有值均走 bind 参数，无注入面。
+        let query = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(sql))
             .bind(&entry.conversation_id)
             .bind(entry.seq)
             .bind(&entry.msg.server_id)
